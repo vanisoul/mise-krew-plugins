@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Fake `kubectl-krew` for tests.
+
+Works on a real Krew directory layout under $KREW_ROOT (or $HOME/.krew):
+receipts/NAME.yaml with status.source.name, and index/INDEX/plugins/NAME.yaml.
+The "remote" indexes live in $FAKE_KREW_REMOTE as JSON, {"index": {"plugin":
+"version"}}; `update` copies them into the local index directories.
+
+Each call appends its arguments to $FAKE_KREW_LOG and its Krew root to
+$FAKE_KREW_ROOT_LOG. FAKE_KREW_FAIL=<subcommand> makes that subcommand fail;
+FAKE_KREW_FAIL_PLUGIN=<name> makes installing or upgrading that plugin fail.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_KREW_LOG"], "a", encoding="utf-8") as log:
+    log.write(" ".join(args) + "\n")
+
+root = os.environ.get("KREW_ROOT") or os.path.join(os.environ["HOME"], ".krew")
+root = os.path.abspath(root)
+with open(os.environ["FAKE_KREW_ROOT_LOG"], "a", encoding="utf-8") as log:
+    log.write(root + "\n")
+
+
+def die(msg):
+    sys.stderr.write("F1219 fake-krew: " + msg + "\n")
+    sys.exit(1)
+
+
+if not args:
+    die("no subcommand")
+sub, rest = args[0], args[1:]
+
+# Like Krew's preRun, every command creates the directory layout first.
+for d in ("store", "bin", "index", "receipts"):
+    os.makedirs(os.path.join(root, d), exist_ok=True)
+
+if os.environ.get("FAKE_KREW_FAIL") == sub:
+    die("forced failure for " + sub)
+
+flags = [a for a in rest if a.startswith("--") and a != "--"]
+if "--" in rest:
+    names = rest[rest.index("--") + 1:]
+else:
+    names = [a for a in rest if not a.startswith("-")]
+
+SAFE = re.compile(r"^[\w-]+$", re.ASCII)
+CANONICAL = re.compile(r"^[\w-]+/[\w-]+$", re.ASCII)
+
+
+def remote():
+    path = os.environ.get("FAKE_KREW_REMOTE")
+    if not path or not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def index_dir(index):
+    return os.path.join(root, "index", index)
+
+
+def manifest_path(index, name):
+    return os.path.join(index_dir(index), "plugins", name + ".yaml")
+
+
+def receipt_path(name):
+    return os.path.join(root, "receipts", name + ".yaml")
+
+
+def manifest(name, version):
+    # Shaped like krew-index manifests, with keys that must not be mistaken
+    # for spec.version.
+    return f"""apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: {name}
+spec:
+  version: "{version}"
+  homepage: https://example.com/{name}
+  shortDescription: Fake plugin {name}
+  description: |
+    A fake plugin.
+    version: not-this-one
+  platforms:
+  - selector:
+      matchLabels:
+        os: linux
+    version: not-this-either
+    bin: kubectl-{name}
+    files:
+    - from: "*"
+      to: "."
+"""
+
+
+def read_version(path):
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r'^  version: "?([^"\n]+)"?$', line)
+            if m:
+                return m.group(1)
+    return None
+
+
+def receipt_index(name):
+    with open(receipt_path(name), encoding="utf-8") as fh:
+        text = fh.read()
+    m = re.search(r"^status:\n  source:\n    name: (\S+)$", text, re.M)
+    return m.group(1) if m else "default"
+
+
+def write_receipt(name, version, index):
+    text = manifest(name, version).replace("metadata:\n", 'metadata:\n  creationTimestamp: "2026-12-19T00:00:00Z"\n', 1)
+    text += f"status:\n  source:\n    name: {index}\n"
+    with open(receipt_path(name), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def vkey(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+def check_plugin_failure(name):
+    if os.environ.get("FAKE_KREW_FAIL_PLUGIN") == name:
+        die(f'failed to install plugin "{name}": fake download failed for {name}')
+
+
+if sub == "update":
+    indexes = sorted(os.listdir(os.path.join(root, "index")))
+    if not indexes:
+        sys.stderr.write('Adding "default" plugin index from https://github.com/kubernetes-sigs/krew-index.git.\n')
+        indexes = ["default"]
+    data = remote()
+    failed = []
+    for index in indexes:
+        if index not in data:
+            failed.append(index)
+            continue
+        plugins = os.path.join(index_dir(index), "plugins")
+        shutil.rmtree(plugins, ignore_errors=True)
+        os.makedirs(plugins)
+        for name, version in data[index].items():
+            with open(manifest_path(index, name), "w", encoding="utf-8") as fh:
+                fh.write(manifest(name, version))
+    if failed:
+        die("failed to update the following indexes: " + ", ".join(failed))
+
+elif sub == "install":
+    if "--no-update-index" not in flags:
+        die("test expects --no-update-index")
+    failed = []
+    for arg in names:
+        index, name = arg.split("/", 1) if "/" in arg else ("default", arg)
+        if not SAFE.match(name):
+            die(f'plugin name "{name}" not allowed')
+        if not os.path.exists(manifest_path(index, name)):
+            die(f'plugin "{arg}" does not exist in the plugin index')
+    for arg in names:
+        index, name = arg.split("/", 1) if "/" in arg else ("default", arg)
+        if os.path.exists(receipt_path(name)):
+            sys.stderr.write(f'W1219 Skipping plugin "{name}", it is already installed\n')
+            continue
+        check_plugin_failure(name)
+        write_receipt(name, read_version(manifest_path(index, name)), index)
+        sys.stderr.write(f"Installed plugin: {name}\n")
+
+elif sub == "upgrade":
+    if "--no-update-index" not in flags:
+        die("test expects --no-update-index")
+    if not names:
+        die("test expects named upgrades only")
+    for name in names:
+        if CANONICAL.match(name):
+            die("upgrade command does not support INDEX/PLUGIN syntax; just specify PLUGIN")
+        if not os.path.exists(receipt_path(name)):
+            die(f'read receipt "{name}": open {receipt_path(name)}: no such file or directory')
+        index = receipt_index(name)
+        current = read_version(receipt_path(name))
+        listed = read_version(manifest_path(index, name))
+        if not vkey(current) < vkey(listed):
+            die(f'failed to upgrade plugin "{name}": can\'t upgrade, the newest version is already installed')
+        check_plugin_failure(name)
+        write_receipt(name, listed, index)
+        sys.stderr.write(f"Upgraded plugin: {name}\n")
+
+elif sub == "uninstall":
+    for name in names:
+        if CANONICAL.match(name):
+            die("uninstall command does not support INDEX/PLUGIN syntax; just specify PLUGIN")
+        if not os.path.exists(receipt_path(name)):
+            die(f"failed to uninstall plugin {name}: plugin is not installed")
+        os.remove(receipt_path(name))
+        sys.stderr.write(f"Uninstalled plugin: {name}\n")
+
+else:
+    die("unsupported subcommand " + sub)
