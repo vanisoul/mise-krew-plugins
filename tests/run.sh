@@ -105,8 +105,11 @@ remote '{"default": {"pre-existing": "v0.3.0", "alpha": "v1.0.0", "beta": "v2.0.
          "custom": {"tool": "v0.1.0", "other": "v1.0.0"}}'
 seed_root
 
-mise plugins link krew "$ROOT" >/dev/null 2>&1
+# Run every mise command from the throwaway project: mise also reads
+# DIR/.config/mise/config.toml in each parent of the working directory,
+# so running from the checkout would pick up and track the user's config.
 cd "$TMP/proj"
+mise plugins link krew "$ROOT" >/dev/null 2>&1
 
 # Empty config: Krew is never run.
 reset_log
