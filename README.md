@@ -77,9 +77,10 @@ mise bootstrap packages prune --manager krew   # 移除由 mise 安裝、且已�
 - **不支援版本鎖定**：Krew 只會安裝 index 目前列出的版本，無法指定舊版。宣告成 `"krew:foo" = "1.2.3"` 時，mise 會顯示警告並略過該項目。
 - **index 更新**：Krew 的 `install`、`upgrade` 原本就會先更新所有 index。為了每批只更新一次，hook 先執行一次 `kubectl-krew update`，再以 `--no-update-index` 處理各插件。更新失敗時整批停止，不會安裝任何插件。這一步只更新 index（插件清單），不會升級任何插件。
 - **升級**：Krew 對已是最新版的插件執行具名 `upgrade` 時會回傳錯誤，因此 hook 先比對本機 index 的版本，相同就略過。若 index 列出的版本比已安裝的舊，Krew 會拒絕降版，hook 視為已是最新。
-- **`KREW_ROOT`**：與 Krew 相同，優先使用 `KREW_ROOT`，未設定時用 `$HOME/.krew`；hook 執行 Krew 時會明確傳入同一個路徑。`KREW_ROOT` 必須是絕對路徑：hook 的指令在家目錄執行、讀檔則以 mise 的工作目錄為準，相對路徑會讓兩者指向不同位置，因此直接回報錯誤。
+- **`KREW_ROOT`**：與 Krew 相同，優先使用 `KREW_ROOT`，未設定時用 `$HOME/.krew`；hook 執行 Krew 時會明確傳入同一個路徑。`KREW_ROOT` 必須是絕對路徑：Krew 本身會以當下目錄把相對路徑轉成絕對路徑，但 hook 的指令在家目錄執行、讀檔則以 mise 的工作目錄為準，相對路徑會讓兩者指向不同位置，因此直接回報錯誤，而不是猜測目錄。
 - **唯讀與 dry-run**：`status` 與 `--dry-run` 只讀 receipt，不執行 `kubectl-krew`，也不會建立 `KREW_ROOT`（任何 `kubectl krew` 指令都會先建立目錄並可能搬移 index 結構）。
 - **失敗診斷**：名稱格式錯誤、index 尚未加入、index 內找不到插件、index 不符與 Krew 本身的錯誤訊息，都會連同套件名稱列在整批的錯誤中。名稱格式錯誤的項目在 `status` 顯示為 `missing`，不影響其他項目的狀態。
+- **`detached` 不能當 index 名稱**：Krew 把以 `--manifest` 安裝的插件記為 `detached`，`kubectl krew upgrade` 也會略過這類 receipt，因此 `detached/NAME` 會被拒絕；請替自訂 index 取其他名稱。
 - Krew 預設 index 的插件未經安全審核，請只宣告你信任的插件。
 
 ## 開發與測試
@@ -92,7 +93,9 @@ bash tests/run.sh
 
 `tests/run.sh` 會建立獨立的 mise 目錄、`HOME` 與 `KREW_ROOT`，並在 `PATH` 放上假的 `kubectl-krew`（`tests/fake-kubectl-krew`）。假指令沿用 Krew 真實的目錄結構（receipt 與 index manifest），並記錄每次呼叫的參數與 `KREW_ROOT`，不會動到真實的 Krew。測試需要 `python3`。
 
-GitHub Actions 會在 macOS 與 Linux 上，分別以 README 列出的最低測試版本與最新版 mise 執行同一份測試，並每週排程執行一次。
+`tests/smoke-real-krew.sh` 使用 `PATH` 上真實的 `kubectl-krew` 並連網，在空的臨時 `KREW_ROOT`、`HOME` 與 mise 目錄中實際安裝 `resource-capacity`，驗證 status、dry-run、apply、重跑、upgrade 與 prune，不會動到 `~/.krew`。需要 `git`。
+
+GitHub Actions 會在 macOS 與 Linux 上，分別以 README 列出的最低測試版本與最新版 mise 執行同一份測試，另以 Krew v0.5.0 執行真實 Krew 的 smoke test，並每週排程執行一次。
 
 ## 授權
 
