@@ -1,0 +1,40 @@
+name: test
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, to catch changes in the newest mise release.
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / mise ${{ matrix.mise || 'latest' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # Oldest mise the README lists as tested, and the newest release.
+        mise: ["2026.12.6", ""]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          version: ${{ matrix.mise }}
+          install: false
+          cache: false
+
+      - run: mise --version
+
+      - run: python3 --version
+
+      - name: Run isolated tests
+        run: bash tests/run.sh
