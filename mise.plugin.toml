@@ -1,0 +1,5 @@
+[package-manager]
+requires = ["kubectl-krew"]
+# Krew installs the version its index lists; it cannot install another one.
+supports_version_pins = false
+os = ["macos", "linux"]
